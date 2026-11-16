@@ -447,30 +447,25 @@ export default function GeoReference() {
     e.stopPropagation()
     const canvas = planCanvasRef.current
     if (!canvas || !displayDims) return
-
-    const getClientPos = (evt) => {
-      const t = evt.touches?.[0] || evt.changedTouches?.[0]
-      return t ? { x: t.clientX, y: t.clientY } : { x: evt.clientX, y: evt.clientY }
-    }
+    const pid = e.pointerId
 
     function onMove(evt) {
+      if (evt.pointerId !== pid) return
       evt.preventDefault()
-      const { x, y } = getClientPos(evt)
       const rect = canvas.getBoundingClientRect()
-      const relX = Math.min(1, Math.max(0, (x - rect.left) / rect.width))
-      const relY = Math.min(1, Math.max(0, (y - rect.top) / rect.height))
+      const relX = Math.min(1, Math.max(0, (evt.clientX - rect.left) / rect.width))
+      const relY = Math.min(1, Math.max(0, (evt.clientY - rect.top) / rect.height))
       updatePoint(pointId, { px: relX * displayDims.w, py: relY * displayDims.h })
     }
-    function onUp() {
-      window.removeEventListener('mousemove', onMove)
-      window.removeEventListener('mouseup', onUp)
-      window.removeEventListener('touchmove', onMove)
-      window.removeEventListener('touchend', onUp)
+    function onUp(evt) {
+      if (evt.pointerId !== pid) return
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onUp)
     }
-    window.addEventListener('mousemove', onMove)
-    window.addEventListener('mouseup', onUp)
-    window.addEventListener('touchmove', onMove, { passive: false })
-    window.addEventListener('touchend', onUp)
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onUp)
   }
 
   const handleSave = useCallback(async () => {
@@ -561,8 +556,7 @@ export default function GeoReference() {
               {displayDims && points.map((p, i) => (
                 <div
                   key={p.id}
-                  onMouseDown={e => startDragPoint(e, p.id)}
-                  onTouchStart={e => startDragPoint(e, p.id)}
+                  onPointerDown={e => startDragPoint(e, p.id)}
                   title="Drag to reposition"
                   style={{
                     position: 'absolute', cursor: 'grab', touchAction: 'none',

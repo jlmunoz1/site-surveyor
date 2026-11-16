@@ -138,6 +138,11 @@ export default function SurveyEditor() {
   const [calibratePixels, setCalibratePixels] = useState(0)
 
   const [mode, setMode] = useState('select')
+  // Touch devices can't reliably drag from the palette (HTML5 drag-and-drop),
+  // so tapping a palette item arms it and the next tap on the plan places it.
+  const [placeItem, setPlaceItem] = useState(null)
+  // Picking any other tool (cable, wall, ...) disarms tap-to-place.
+  useEffect(() => { if (mode !== 'select') setPlaceItem(null) }, [mode])
   // Picking any drawing tool while a crop box is being drawn cancels the crop.
   useEffect(() => { if (cropping) { setCropping(false); setPendingCrop(null) } }, [mode]) // eslint-disable-line react-hooks/exhaustive-deps
   const [activeCableType, setActiveCableType] = useState('cat6')
@@ -586,6 +591,16 @@ export default function SurveyEditor() {
     return () => { cancelled = true }
   }, [selectedRackId])
   const selectedCable = cables.find(c => c.id === selectedCableId)
+
+  // Gives every device of the selected device's type the same label position
+  // - e.g. flip all gateway labels above their icons in one click instead of
+  // one at a time.
+  function applyLabelPositionToType() {
+    const src = devices.find(d => d.id === selectedId)
+    if (!src) return
+    const pos = src.labelPos || 'below'
+    updateDevices(devices.map(d => d.dtype === src.dtype ? { ...d, labelPos: pos } : d))
+  }
 
   function updateSelectedDevice(field, value) {
     setDevices(prev => {
@@ -1270,7 +1285,7 @@ export default function SurveyEditor() {
         </div>
       )}
 
-      <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
+      <div style={{ display: 'flex', flex: 1, overflow: 'hidden', position: 'relative' }}>
 
         {!isShared && (
           <div style={{ width: 148, flexShrink: 0, background: '#f8f8f6', borderRight: '0.5px solid #e0dfd8', overflowY: 'auto', padding: 8 }}>
@@ -1282,9 +1297,20 @@ export default function SurveyEditor() {
                 {section.items.map(item => (
                   <div key={item.dtype} draggable
                     onDragStart={e => e.dataTransfer.setData('app/device', JSON.stringify(item))}
-                    style={{ display: 'flex', alignItems: 'center', gap: 7, padding: '5px 7px', borderRadius: 6, cursor: 'grab', fontSize: 12, color: '#1a1a18', border: '0.5px solid transparent' }}
-                    onMouseEnter={e => e.currentTarget.style.background = '#fff'}
-                    onMouseLeave={e => e.currentTarget.style.background = 'transparent'}
+                    onPointerUp={e => {
+                      // Mouse keeps drag-and-drop; finger / pen taps arm the item.
+                      if (e.pointerType === 'mouse') return
+                      setMode('select')
+                      setPlaceItem(cur => (cur && cur.dtype === item.dtype ? null : item))
+                    }}
+                    style={{
+                      display: 'flex', alignItems: 'center', gap: 7, padding: '8px 7px', borderRadius: 6, cursor: 'grab', fontSize: 12, color: '#1a1a18',
+                      border: placeItem && placeItem.dtype === item.dtype ? '1px solid #378ADD' : '0.5px solid transparent',
+                      background: placeItem && placeItem.dtype === item.dtype ? '#E6F1FB' : 'transparent',
+                      WebkitUserSelect: 'none', userSelect: 'none', WebkitTouchCallout: 'none',
+                    }}
+                    onMouseEnter={e => { if (!(placeItem && placeItem.dtype === item.dtype)) e.currentTarget.style.background = '#fff' }}
+                    onMouseLeave={e => { e.currentTarget.style.background = (placeItem && placeItem.dtype === item.dtype) ? '#E6F1FB' : 'transparent' }}
                   >
                     <div style={{ width: 30, height: 30, borderRadius: 6, background: item.color + '20', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
                       <DeviceIcon dtype={item.dtype} color={item.color} size={22} />
@@ -1294,6 +1320,7 @@ export default function SurveyEditor() {
                       <span style={{ fontSize: 9, background: '#EAF3DE', color: '#3B6D11', padding: '1px 4px', borderRadius: 3, border: '0.5px solid #97C459', marginLeft: 'auto' }}>heat</span>
                     )}
                     <button
+                      onPointerUp={e => e.stopPropagation()}
                       onClick={e => { e.stopPropagation(); toggleLabelVisibility(item.dtype) }}
                       title={hiddenLabelTypes.includes(item.dtype) ? `${item.label} labels are hidden — click to show` : `Hide ${item.label} labels`}
                       style={{
@@ -1326,8 +1353,15 @@ export default function SurveyEditor() {
           </div>
         )}
 
+        {placeItem && !isShared && (
+          <div style={{ position: 'absolute', top: 8, left: '50%', transform: 'translateX(-50%)', zIndex: 30, background: '#185FA5', color: '#fff', fontSize: 12, padding: '6px 8px 6px 12px', borderRadius: 16, display: 'flex', alignItems: 'center', gap: 10, boxShadow: '0 2px 8px rgba(0,0,0,0.25)' }}>
+            <span>Tap the plan to place {placeItem.label}</span>
+            <button onClick={() => setPlaceItem(null)} style={{ background: 'rgba(255,255,255,0.2)', color: '#fff', border: 'none', borderRadius: 12, padding: '4px 10px', fontSize: 12, cursor: 'pointer' }}>Done</button>
+          </div>
+        )}
         <SurveyCanvas
           ref={canvasRef}
+          placeItem={isShared ? null : placeItem}
           devices={devices} cables={cables} svgMarkup={svgMarkup}
           pxPerFt={pxPerFt} showHeatmap={showHeatmap} heatmapOpacity={heatmapOpacity}
           mode={mode} activeCableType={activeCableType}
@@ -1371,6 +1405,36 @@ export default function SurveyEditor() {
                   ))}
                 </select>
               </div>
+              {!isShared && (
+                <div>
+                  <label style={propLabel}>Label position</label>
+                  <div style={{ display: 'flex', gap: 3 }}>
+                    {[
+                      ['above', 'ti-arrow-up', 'Label above the icon'],
+                      ['below', 'ti-arrow-down', 'Label below the icon (default)'],
+                      ['left', 'ti-arrow-left', 'Label to the left of the icon'],
+                      ['right', 'ti-arrow-right', 'Label to the right of the icon'],
+                    ].map(([pos, icon, tip]) => {
+                      const active = (selectedDevice.labelPos || 'below') === pos
+                      return (
+                        <button key={pos} title={tip} onClick={() => updateSelectedDevice('labelPos', pos)}
+                          style={{
+                            flex: 1, padding: '5px 0', fontSize: 13, cursor: 'pointer', borderRadius: 6,
+                            border: active ? '1px solid #378ADD' : '0.5px solid #ccc',
+                            background: active ? '#E6F1FB' : '#fff', color: active ? '#378ADD' : '#666',
+                          }}>
+                          <i className={`ti ${icon}`} />
+                        </button>
+                      )
+                    })}
+                  </div>
+                  <button onClick={applyLabelPositionToType}
+                    title="Give every device of this type the same label position"
+                    style={{ marginTop: 5, background: 'none', border: 'none', padding: 0, color: '#378ADD', fontSize: 11, cursor: 'pointer', textAlign: 'left' }}>
+                    Use for every {getDeviceDef(selectedDevice.dtype)?.label || 'device of this type'}
+                  </button>
+                </div>
+              )}
               <div>
                 <label style={propLabel}>Color</label>
                 <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginBottom: 6 }}>

@@ -1,6 +1,20 @@
 import { useRef, useEffect, useState, useCallback, forwardRef, useImperativeHandle } from 'react'
 import { getIconPaths, CABLE_STYLES, DEVICE_STATUSES } from '../lib/devices'
 
+// Where a device's label sits relative to its icon. Below is the default
+// (and what every existing device keeps); above / left / right let someone
+// move a label off whatever it's covering - e.g. a gateway label sitting on
+// top of a neighbouring MDF icon. Percent-based so it works at any icon
+// size, and the label stays centered on the icon along the other axis.
+function labelPlacementStyle(pos, iconSize) {
+  switch (pos) {
+    case 'above': return { bottom: '100%', marginBottom: 2, left: '50%', transform: 'translateX(-50%)' }
+    case 'left':  return { right: '100%', marginRight: 3, top: '50%', transform: 'translateY(-50%)' }
+    case 'right': return { left: '100%', marginLeft: 3, top: '50%', transform: 'translateY(-50%)' }
+    default:      return { top: iconSize + 2, left: '50%', transform: 'translateX(-50%)' }
+  }
+}
+
 // Clamps a saved crop window to the sheet and returns null when there is
 // effectively no crop (missing, degenerate, or covering the whole plan), so
 // callers can treat "no crop" as a single case.
@@ -43,6 +57,7 @@ const SurveyCanvas = forwardRef(function SurveyCanvas({
   cropPreview = null,
   onCropDrag,
   heatmapOpacity = 0.8,
+  placeItem = null,
   calibrating = false,
   measuring = false,
   onCalibrateDrag,
@@ -453,6 +468,9 @@ const SurveyCanvas = forwardRef(function SurveyCanvas({
     return drawSvgRef.current ? drawSvgRef.current.innerHTML : ''
   }, [])
 
+  // Fingers need a much bigger target than a mouse cursor.
+  const coarsePointer = typeof window !== 'undefined' && !!window.matchMedia && window.matchMedia('(pointer: coarse)').matches
+
   function toCanvas(screenX, screenY) {
     const rect = wrapRef.current.getBoundingClientRect()
     return {
@@ -460,6 +478,106 @@ const SurveyCanvas = forwardRef(function SurveyCanvas({
       y: (screenY - rect.top - panRef.current.y) / zoomRef.current,
     }
   }
+
+  // ---- Touch support (iPad / tablets) ----------------------------------
+  // Every pointer that is currently down by touch, so two fingers can be
+  // recognised as a pinch-zoom + two-finger pan. Mouse input never enters
+  // this map, so desktop behaviour is unchanged.
+  const touchPtrs = useRef(new Map())          // pointerId -> {x, y}
+  const pinchRef = useRef(null)                // active pinch state, or null
+  const pinchedRef = useRef(false)             // true from pinch start until ALL fingers lift
+  const deviceDragCleanupRef = useRef(null)    // cancels an in-progress device drag
+  const placeDownRef = useRef(null)            // where a tap-to-place press began
+  const lastTapRef = useRef({ id: null, t: 0 }) // for touch double-tap rename
+
+  // Drops any one-finger gesture that is mid-flight (pan, drawing, drag
+  // box, device drag) - called when a second finger lands so the pinch
+  // doesn't also draw a stray line or drag a device.
+  function abortSingleGestures() {
+    isPanning.current = false
+    if (isCroppingDrag.current) { isCroppingDrag.current = false; setCropDrag(null) }
+    if (isCalibratingDrag.current) { isCalibratingDrag.current = false; setCalibDrag(null) }
+    if (isMeasuringDrag.current) { isMeasuringDrag.current = false; setMeasureLine(null) }
+    if (drawEl) { try { drawEl.remove() } catch (_) {} setDrawStart(null); setDrawEl(null) }
+    if (deviceDragCleanupRef.current) { deviceDragCleanupRef.current(); deviceDragCleanupRef.current = null }
+    placeDownRef.current = null
+  }
+
+  function handleWrapPointerDownCapture(e) {
+    if (e.pointerType !== 'touch') return
+    touchPtrs.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
+    if (touchPtrs.current.size === 2) {
+      abortSingleGestures()
+      const [a, b] = Array.from(touchPtrs.current.values())
+      const rect = wrapRef.current.getBoundingClientRect()
+      pinchedRef.current = true
+      pinchRef.current = {
+        dist: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)),
+        zoom: zoomRef.current,
+        pan: { ...panRef.current },
+        mid: { x: (a.x + b.x) / 2 - rect.left, y: (a.y + b.y) / 2 - rect.top },
+      }
+    }
+  }
+
+  // Window-level tracking so a pinch keeps working wherever the fingers
+  // wander (including over devices, which swallow their own pointerdown).
+  useEffect(() => {
+    const onMove = (e) => {
+      if (e.pointerType !== 'touch' || !touchPtrs.current.has(e.pointerId)) return
+      touchPtrs.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
+      const pr = pinchRef.current
+      if (!pr || touchPtrs.current.size < 2 || !wrapRef.current) return
+      const [a, b] = Array.from(touchPtrs.current.values())
+      const rect = wrapRef.current.getBoundingClientRect()
+      const dist = Math.max(1, Math.hypot(a.x - b.x, a.y - b.y))
+      const mid = { x: (a.x + b.x) / 2 - rect.left, y: (a.y + b.y) / 2 - rect.top }
+      // Same floor as the wheel/button zoom: never below the fitted size.
+      const base = baseZoomRef.current || 1
+      const newZoom = Math.min(Math.max(pr.zoom * (dist / pr.dist), base), 8)
+      // Keep the plan point that started under the fingers' midpoint under
+      // the midpoint now - that gives zoom-about-fingers plus two-finger pan.
+      const cx = (pr.mid.x - pr.pan.x) / pr.zoom
+      const cy = (pr.mid.y - pr.pan.y) / pr.zoom
+      const newPan = newZoom <= base + 0.001
+        ? getCenterOffset(newZoom)
+        : { x: mid.x - cx * newZoom, y: mid.y - cy * newZoom }
+      zoomRef.current = newZoom
+      panRef.current = newPan
+      setZoom(newZoom)
+      setPan(newPan)
+    }
+    const onEnd = (e) => {
+      if (e.pointerType !== 'touch') return
+      touchPtrs.current.delete(e.pointerId)
+      if (touchPtrs.current.size < 2) pinchRef.current = null
+      if (touchPtrs.current.size === 0) pinchedRef.current = false
+    }
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onEnd)
+    window.addEventListener('pointercancel', onEnd)
+    return () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onEnd)
+      window.removeEventListener('pointercancel', onEnd)
+    }
+  }, [])
+
+  // iOS WebKit (which Chrome on iPad is) fires its own gesture events for
+  // pinch and zooms the whole page unless they are cancelled.
+  useEffect(() => {
+    const el = wrapRef.current
+    if (!el) return
+    const stop = (e) => e.preventDefault()
+    el.addEventListener('gesturestart', stop)
+    el.addEventListener('gesturechange', stop)
+    el.addEventListener('gestureend', stop)
+    return () => {
+      el.removeEventListener('gesturestart', stop)
+      el.removeEventListener('gesturechange', stop)
+      el.removeEventListener('gestureend', stop)
+    }
+  }, [])
 
   // Attach wheel listener as non-passive so preventDefault works
   useEffect(() => {
@@ -522,6 +640,13 @@ const SurveyCanvas = forwardRef(function SurveyCanvas({
 
   function handleWrapMouseDown(e) {
     if (e.target.closest('.sv-device')) return
+    // A second finger is a pinch, not a draw/pan/place gesture.
+    if (pinchedRef.current) return
+    // Tap-to-place armed from the palette: remember where the press began;
+    // the pointerup decides whether it was a tap (place) or a drag (pan).
+    if (placeItem && !readOnly && mode === 'select' && !calibrating && !cropping && !measuring) {
+      placeDownRef.current = { x: e.clientX, y: e.clientY }
+    }
 
     // Read-only (shared link) view — allow panning/zooming to look
     // around, but no drawing of any kind.
@@ -605,6 +730,7 @@ const SurveyCanvas = forwardRef(function SurveyCanvas({
   }
 
   function handleWrapMouseMove(e) {
+    if (pinchedRef.current) return
     if (isCroppingDrag.current) {
       const { x, y } = toCanvas(e.clientX, e.clientY)
       setCropDrag({ x1: cropStartRef.current.x, y1: cropStartRef.current.y, x2: x, y2: y })
@@ -651,6 +777,16 @@ const SurveyCanvas = forwardRef(function SurveyCanvas({
   }
 
   function handleWrapMouseUp(e) {
+    if (pinchedRef.current) return
+    if (placeDownRef.current) {
+      const down = placeDownRef.current
+      placeDownRef.current = null
+      if (placeItem && Math.hypot(e.clientX - down.x, e.clientY - down.y) < 8) {
+        isPanning.current = false
+        placeDevice(placeItem, e.clientX, e.clientY)
+        return
+      }
+    }
     if (isCroppingDrag.current) {
       isCroppingDrag.current = false
       const start = cropStartRef.current
@@ -698,6 +834,26 @@ const SurveyCanvas = forwardRef(function SurveyCanvas({
     if (drawEl) { setDrawStart(null); setDrawEl(null); onMarkupChange(getSVGMarkup()) }
   }
 
+  // A cancelled pointer (iOS takes the touch for a system gesture, a palm
+  // lands, etc.) must not leave a half-finished drag behind.
+  function handleWrapPointerCancel() {
+    abortSingleGestures()
+  }
+
+  // Drops a palette item centered at a screen position. Shared by
+  // drag-and-drop (mouse) and tap-to-place (touch).
+  function placeDevice(data, clientX, clientY) {
+    const { x, y } = toCanvas(clientX, clientY)
+    const half = getSizeForDevice(data.dtype) / 2
+    onDeviceAdd({ ...data, x: x - half, y: y - half, hmRangeFt: 120, hmStrength: 0.75 })
+  }
+
+  function renameDevice(d) {
+    if (readOnly) return
+    const newLabel = prompt('Rename device:', d.label)
+    if (newLabel !== null && newLabel.trim()) onDeviceMove(d.id, d.x, d.y, newLabel.trim())
+  }
+
   function finishCable(x2, y2, toId) {
     setTempLine(null)
     onCableAdd({ x1: drawingCable.x1, y1: drawingCable.y1, x2, y2, fromId: drawingCable.fromId, toId, type: drawingCable.type || 'cat6', label: '' })
@@ -709,6 +865,24 @@ const SurveyCanvas = forwardRef(function SurveyCanvas({
     // anywhere - including right on top of a device - instead of dragging it.
     if (cropping) return
     e.stopPropagation()
+    // Second finger = pinch. The capture-phase handler has already started
+    // it; don't also select or drag this device.
+    if (pinchedRef.current) return
+    // Touch has no double-click, and iOS never reports one on a canvas with
+    // touch-action disabled, so recognise a quick second tap ourselves.
+    // (Mouse keeps using the native onDoubleClick handlers below.)
+    if (e.pointerType === 'touch' && mode === 'select' && !readOnly) {
+      const now = Date.now()
+      const last = lastTapRef.current
+      if (last.id === device.id && now - last.t < 350) {
+        lastTapRef.current = { id: null, t: 0 }
+        const onLabel = !!e.target.closest('[data-sv-label]')
+        if (onLabel || hiddenLabelTypes.includes(device.dtype)) {
+          renameDevice(device)
+          return
+        }
+      }
+    }
     if (mode === 'cable') {
       // Same fix as the heatmap centering above — anchor to the
       // device's actual current icon size, not a stale hardcoded 38px
@@ -726,13 +900,36 @@ const SurveyCanvas = forwardRef(function SurveyCanvas({
     const rect = wrapRef.current.getBoundingClientRect()
     const startX = (e.clientX - rect.left - panRef.current.x) / zoomRef.current - device.x
     const startY = (e.clientY - rect.top - panRef.current.y) / zoomRef.current - device.y
+    const downX = e.clientX, downY = e.clientY, downT = Date.now()
+    const pid = e.pointerId
+    let moved = false
     function onMove(mv) {
+      if (mv.pointerId !== pid) return
+      if (pinchedRef.current) return
+      if (!moved && Math.hypot(mv.clientX - downX, mv.clientY - downY) < 4) return
+      moved = true
       const x = (mv.clientX - rect.left - panRef.current.x) / zoomRef.current - startX
       const y = (mv.clientY - rect.top - panRef.current.y) / zoomRef.current - startY
       onDeviceMove(device.id, x, y)
     }
-    function onUp() { document.removeEventListener('mousemove', onMove); document.removeEventListener('mouseup', onUp) }
-    document.addEventListener('mousemove', onMove); document.addEventListener('mouseup', onUp)
+    function cleanup() {
+      document.removeEventListener('pointermove', onMove)
+      document.removeEventListener('pointerup', onUp)
+      document.removeEventListener('pointercancel', onCancel)
+      deviceDragCleanupRef.current = null
+    }
+    function onUp(up) {
+      if (up.pointerId !== pid) return
+      cleanup()
+      if (!moved && up.pointerType === 'touch' && Date.now() - downT < 300) {
+        lastTapRef.current = { id: device.id, t: Date.now() }
+      }
+    }
+    function onCancel(c) { if (c.pointerId === pid) cleanup() }
+    deviceDragCleanupRef.current = cleanup
+    document.addEventListener('pointermove', onMove)
+    document.addEventListener('pointerup', onUp)
+    document.addEventListener('pointercancel', onCancel)
   }
 
   function handleDrop(e) {
@@ -740,12 +937,9 @@ const SurveyCanvas = forwardRef(function SurveyCanvas({
     const raw = e.dataTransfer.getData('app/device')
     if (!raw) return
     const data = JSON.parse(raw)
-    const { x, y } = toCanvas(e.clientX, e.clientY)
-    // Center the icon under the cursor at drop time, using its actual
-    // configured size rather than a hardcoded 38px assumption — same
-    // fix as the heatmap/cable-anchor centering elsewhere in this file.
-    const half = getSizeForDevice(data.dtype) / 2
-    onDeviceAdd({ ...data, x: x - half, y: y - half, hmRangeFt: 120, hmStrength: 0.75 })
+    // Centers the icon under the cursor at drop time, using its actual
+    // configured size rather than a hardcoded 38px assumption.
+    placeDevice(data, e.clientX, e.clientY)
   }
 
   function zoomIn() {
@@ -845,13 +1039,18 @@ const SurveyCanvas = forwardRef(function SurveyCanvas({
         ref={wrapRef}
         style={{
           width: '100%', height: '100%', position: 'relative', overflow: 'hidden',
-          cursor: (calibrating || measuring || cropping) ? 'crosshair' : isPanning.current ? 'grabbing' : mode === 'select' ? 'grab' : 'crosshair',
+          // Without this iOS treats a finger drag as page scroll / pinch-zoom
+          // and cancels the gesture before we ever see it move.
+          touchAction: 'none', WebkitUserSelect: 'none', userSelect: 'none', WebkitTouchCallout: 'none',
+          cursor: placeItem ? 'copy' : (calibrating || measuring || cropping) ? 'crosshair' : isPanning.current ? 'grabbing' : mode === 'select' ? 'grab' : 'crosshair',
           background: 'repeating-linear-gradient(0deg,transparent,transparent 29px,rgba(0,0,0,0.06) 30px),repeating-linear-gradient(90deg,transparent,transparent 29px,rgba(0,0,0,0.06) 30px)'
         }}
         data-export-canvas="true"
-        onMouseDown={handleWrapMouseDown}
-        onMouseMove={handleWrapMouseMove}
-        onMouseUp={e => handleWrapMouseUp(e)}
+        onPointerDownCapture={handleWrapPointerDownCapture}
+        onPointerDown={handleWrapMouseDown}
+        onPointerMove={handleWrapMouseMove}
+        onPointerUp={e => handleWrapMouseUp(e)}
+        onPointerCancel={handleWrapPointerCancel}
         onDragOver={e => e.preventDefault()}
         onDrop={handleDrop}
       >
@@ -867,7 +1066,7 @@ const SurveyCanvas = forwardRef(function SurveyCanvas({
               return (
                 <g key={c.id}>
                   <line x1={c.x1} y1={c.y1} x2={c.x2} y2={c.y2} stroke={cs.stroke} strokeWidth={sw} strokeDasharray={cs.dash || undefined} />
-                  <line x1={c.x1} y1={c.y1} x2={c.x2} y2={c.y2} stroke="transparent" strokeWidth={12 / zoom}
+                  <line x1={c.x1} y1={c.y1} x2={c.x2} y2={c.y2} stroke="transparent" strokeWidth={(coarsePointer ? 30 : 12) / zoom}
                     style={{ cursor: 'pointer', pointerEvents: 'all' }} onClick={() => onCableSelect(c.id)} />
                   {selectedCableId === c.id && <line x1={c.x1} y1={c.y1} x2={c.x2} y2={c.y2} stroke={cs.stroke} strokeWidth={sw + 2 / zoom} opacity="0.4" strokeDasharray={cs.dash || undefined} />}
                   {c.label && <text x={(c.x1 + c.x2) / 2} y={(c.y1 + c.y2) / 2 - 6 / zoom} textAnchor="middle" fontSize={11 / zoom} fill="#444" fontFamily="system-ui">{c.label}</text>}
@@ -938,7 +1137,7 @@ const SurveyCanvas = forwardRef(function SurveyCanvas({
           })}
 
           {devices.map(d => (
-            <div key={d.id} className="sv-device" onMouseDown={e => handleDeviceMouseDown(e, d)}
+            <div key={d.id} className="sv-device" onPointerDown={e => handleDeviceMouseDown(e, d)}
               onDoubleClick={e => {
                 // Renaming normally happens via double-clicking the
                 // label text itself — but if this device type's labels
@@ -951,7 +1150,7 @@ const SurveyCanvas = forwardRef(function SurveyCanvas({
                 const newLabel = prompt('Rename device:', d.label)
                 if (newLabel !== null && newLabel.trim()) onDeviceMove(d.id, d.x, d.y, newLabel.trim())
               }}
-              style={{ position: 'absolute', left: d.x, top: d.y, cursor: mode === 'select' ? 'move' : 'pointer', userSelect: 'none' }}>
+              style={{ position: 'absolute', left: d.x, top: d.y, cursor: mode === 'select' ? 'move' : 'pointer', userSelect: 'none', touchAction: 'none' }}>
               {(() => {
                 // Detected devices render smaller while awaiting review
                 // — the dashed amber outline + badge already flag them
@@ -998,6 +1197,7 @@ const SurveyCanvas = forwardRef(function SurveyCanvas({
                     {!hiddenLabelTypes.includes(d.dtype) && (
                       <div
                         title="Double-click to rename"
+                        data-sv-label="1"
                         onDoubleClick={e => {
                           e.stopPropagation()
                           if (readOnly) return
@@ -1005,7 +1205,7 @@ const SurveyCanvas = forwardRef(function SurveyCanvas({
                           if (newLabel !== null && newLabel.trim()) onDeviceMove(d.id, d.x, d.y, newLabel.trim())
                         }}
                         style={{
-                          position: 'absolute', top: sz + 2, left: '50%', transform: 'translateX(-50%)',
+                          position: 'absolute', ...labelPlacementStyle(d.labelPos, sz),
                           fontSize: getLabelSizeForDevice(d.dtype), color: '#1a1a18', background: 'rgba(255,255,255,0.92)', padding: '1px 4px', borderRadius: 3, border: '0.5px solid #ddd', whiteSpace: 'nowrap', cursor: readOnly ? 'default' : 'text'
                         }}>
                         {d.label}

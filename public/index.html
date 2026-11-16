@@ -7,6 +7,8 @@
   <style>
     html, body { overflow-x: hidden; max-width: 100vw; }
     #root { overflow-x: hidden; }
+    /* Removes the iOS double-tap-to-zoom delay on buttons and controls */
+    button, a, input, select, label { touch-action: manipulation; }
   </style>
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@3.19.0/dist/tabler-icons.min.css">
 </head>
