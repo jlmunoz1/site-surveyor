@@ -11,7 +11,7 @@ import {
   getProjectMembers, inviteToProject, removeProjectMember, sendProjectInviteEmail,
   getEnterprises, createEnterprise, renameEnterprise, deleteEnterprise, setProjectEnterprise, moveSurveysToProject,
 } from '../lib/supabase'
-import { geocodeAddress } from '../lib/geocode'
+import { geocodeAddress, parseCoordinates, isShortMapsLink } from '../lib/geocode'
 import { DEVICE_DEFS } from '../lib/devices'
 import { downloadBlob, safeFileName } from '../lib/exportPdf'
 
@@ -73,6 +73,10 @@ export default function Dashboard() {
   const [editingAddressId, setEditingAddressId] = useState(null)
   const [addressInput, setAddressInput] = useState('')
   const [geocodingAddressId, setGeocodingAddressId] = useState(null) // project id currently being geocoded, or null
+  // "Set pin": paste coordinates or a Google Maps link to place a project on
+  // the map by hand when the address text won't geocode (or geocodes wrong).
+  const [pinningId, setPinningId] = useState(null)
+  const [pinInput, setPinInput] = useState('')
   const [shareProject, setShareProject] = useState(null) // project object currently being shared
   const [members, setMembers] = useState([])
   const [loadingMembers, setLoadingMembers] = useState(false)
@@ -248,13 +252,13 @@ export default function Dashboard() {
     }
 
     setGeocodingAddressId(project.id)
-    const { lat, lng, error: geoError } = await geocodeAddress(trimmed)
+    const { lat, lng, approximate, error: geoError } = await geocodeAddress(trimmed)
     setGeocodingAddressId(null)
     if (geoError) {
       // Still save the typed address even if geocoding failed, so it's
       // not lost — just without map coordinates yet. The georeference
       // page will retry geocoding it live if lat/lng are missing.
-      setError(`Couldn't locate that address on the map (${geoError.message}). Saved the text anyway — you can fix it or geocode again later.`)
+      setError(`Couldn't locate that address on the map (${geoError.message}). Saved the text anyway — use "Set pin" on the address to paste a location from Google Maps.`)
       const { error } = await updateProjectAddress(project.id, trimmed, null, null)
       if (!error) setProjects(ps => ps.map(p => p.id === project.id ? { ...p, address: trimmed, address_lat: null, address_lng: null } : p))
       return
@@ -263,6 +267,28 @@ export default function Dashboard() {
     const { error } = await updateProjectAddress(project.id, trimmed, lat, lng)
     if (error) { setError('Could not save address: ' + error.message); return }
     setProjects(ps => ps.map(p => p.id === project.id ? { ...p, address: trimmed, address_lat: lat, address_lng: lng } : p))
+    if (approximate) {
+      setError('Placed on the right street, but the exact house number was not found, so the pin may be off by a few doors. Use "Set pin" to paste the exact spot from Google Maps.')
+    }
+  }
+
+  // Saves a hand-placed location (pasted coordinates or Google Maps URL)
+  // without touching the address text.
+  async function handleSavePin(project) {
+    const text = pinInput.trim()
+    if (!text) { setPinningId(null); return }
+    const coords = parseCoordinates(text)
+    if (!coords) {
+      setError(isShortMapsLink(text)
+        ? "Short Google Maps links can't be read here. Open the link, then copy the coordinates (right-click the spot in Google Maps and click the numbers) or the full URL from the address bar."
+        : "Couldn't find coordinates in that. In Google Maps, right-click the spot and click the numbers at the top of the menu to copy them, then paste here.")
+      return
+    }
+    const { error } = await updateProjectAddress(project.id, project.address || '', coords.lat, coords.lng)
+    if (error) { setError('Could not save location: ' + error.message); return }
+    setProjects(ps => ps.map(p => p.id === project.id ? { ...p, address_lat: coords.lat, address_lng: coords.lng } : p))
+    setPinningId(null)
+    setPinInput('')
   }
 
   async function handleCreateEnterprise(e) {
@@ -783,6 +809,41 @@ export default function Dashboard() {
                         </span>
                       )}
                       {geocodingAddressId === project.id && <span style={{ color: '#378ADD' }}>Locating…</span>}
+                      {project.address && editingAddressId !== project.id && (
+                        <>
+                          <a
+                            href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(project.address)}`}
+                            target="_blank" rel="noopener noreferrer"
+                            style={{ color: '#378ADD', textDecoration: 'none', marginLeft: 4 }}
+                            title="Opens this address in Google Maps in a new tab"
+                          >
+                            Find on Google Maps ↗
+                          </a>
+                          {(isMine || isAdmin) && pinningId !== project.id && (
+                            <button
+                              onClick={() => { setPinInput(''); setPinningId(project.id) }}
+                              style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#378ADD', fontSize: 11, padding: 0 }}
+                              title="Paste coordinates or a Google Maps link to place this project on the map"
+                            >
+                              Set pin
+                            </button>
+                          )}
+                        </>
+                      )}
+                      {pinningId === project.id && (
+                        <input
+                          autoFocus
+                          value={pinInput}
+                          placeholder="Paste coordinates or Google Maps link"
+                          onChange={e => setPinInput(e.target.value)}
+                          onBlur={() => handleSavePin(project)}
+                          onKeyDown={e => {
+                            if (e.key === 'Enter') handleSavePin(project)
+                            if (e.key === 'Escape') { setPinningId(null); setPinInput('') }
+                          }}
+                          style={{ fontSize: 11, color: '#444', background: '#fff', border: '0.5px solid #378ADD', borderRadius: 5, padding: '3px 7px', outline: 'none', width: 260 }}
+                        />
+                      )}
                     </div>
                   )}
                   {!project.address && editingAddressId !== project.id && (isMine || isAdmin) && (
