@@ -1052,7 +1052,7 @@ export default function SurveyEditor() {
 
         {toolbarModes.map(m => (
           <button key={m.id} style={{ ...tbBtn, ...(mode === m.id ? activeTbBtn : {}) }} onClick={() => setMode(m.id)}
-            title={m.id === 'room' ? 'Drag to draw a room and name it. Tap an existing room to name or rename it (handy for rooms with no room number).' : undefined}>
+            title={m.id === 'room' ? 'Tap inside a room on the plan to name it (for rooms with no room number). Tap a name again to rename or delete it. Drag to outline a room instead.' : undefined}>
             <i className={`ti ti-${m.icon}`} /> {m.label}
           </button>
         ))}

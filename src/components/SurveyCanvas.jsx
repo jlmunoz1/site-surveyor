@@ -841,8 +841,16 @@ const SurveyCanvas = forwardRef(function SurveyCanvas({
           // name (or rename) whichever existing room was tapped.
           drawEl.remove()
           const { x, y } = toCanvas(e.clientX, e.clientY)
-          const room = findRoomAt(x, y)
-          if (room) promptRoomName(room)
+          // Priority: an existing room name -> rename it; a drawn room
+          // outline -> name it; otherwise this is a room that already
+          // exists on the floor plan image, so drop a new name right here.
+          const existingLabel = findRoomLabelAt(x, y)
+          if (existingLabel) promptFreeRoomLabel(existingLabel)
+          else {
+            const room = findRoomAt(x, y)
+            if (room) promptRoomName(room)
+            else addFreeRoomLabel(x, y)
+          }
         } else {
           // A freshly drawn room: ask what to call it.
           promptRoomName(drawEl)
@@ -882,6 +890,59 @@ const SurveyCanvas = forwardRef(function SurveyCanvas({
     return g && g.getAttribute && g.getAttribute('data-room') ? g.querySelector('text') : null
   }
 
+  // Shared look for every room name: bold blue with a white outline so it
+  // stays readable over the floor plan's own lines.
+  function styleRoomText(t, fs) {
+    t.setAttribute('dy', '0.35em')
+    t.setAttribute('text-anchor', 'middle')
+    t.setAttribute('font-family', 'system-ui')
+    t.setAttribute('font-weight', '600')
+    t.setAttribute('font-size', String(fs))
+    t.setAttribute('fill', '#185FA5')
+    t.setAttribute('stroke', '#ffffff')
+    t.setAttribute('stroke-width', String(fs * 0.22))
+    t.setAttribute('stroke-linejoin', 'round')
+    t.setAttribute('paint-order', 'stroke')
+  }
+
+  // Room names placed directly on the plan (no drawn outline) — for rooms
+  // that are already part of the floor plan image and just need a name.
+  function findRoomLabelAt(x, y) {
+    const svg = drawSvgRef.current
+    if (!svg) return null
+    const pad = 6 / zoomRef.current
+    let best = null, bestArea = Infinity
+    svg.querySelectorAll('text[data-room-label]').forEach(t => {
+      let bb
+      try { bb = t.getBBox() } catch (_) { return }
+      if (x >= bb.x - pad && x <= bb.x + bb.width + pad && y >= bb.y - pad && y <= bb.y + bb.height + pad) {
+        const area = bb.width * bb.height
+        if (area < bestArea) { best = t; bestArea = area }
+      }
+    })
+    return best
+  }
+
+  function addFreeRoomLabel(x, y) {
+    const name = (prompt('Room name or number:', '') || '').trim()
+    if (!name || !drawSvgRef.current) return
+    const t = document.createElementNS(SVG_NS, 'text')
+    t.setAttribute('data-room-label', '1')
+    t.setAttribute('x', String(x))
+    t.setAttribute('y', String(y))
+    styleRoomText(t, 13 / zoomRef.current)
+    t.textContent = name
+    drawSvgRef.current.appendChild(t)
+  }
+
+  function promptFreeRoomLabel(t) {
+    const input = prompt('Rename room (leave blank to delete this name):', t.textContent)
+    if (input === null) return
+    const name = input.trim()
+    if (!name) t.remove()
+    else t.textContent = name
+  }
+
   // Sets (or, when name is empty, removes) the name shown inside a room.
   function setRoomName(rect, name) {
     let g = rect.parentNode
@@ -906,17 +967,7 @@ const SurveyCanvas = forwardRef(function SurveyCanvas({
     }
     t.setAttribute('x', String(rx + rw / 2))
     t.setAttribute('y', String(ry + rh / 2))
-    t.setAttribute('dy', '0.35em')
-    t.setAttribute('text-anchor', 'middle')
-    t.setAttribute('font-family', 'system-ui')
-    t.setAttribute('font-weight', '600')
-    t.setAttribute('font-size', String(fs))
-    t.setAttribute('fill', '#185FA5')
-    // White outline keeps the name readable over the floor plan's own lines.
-    t.setAttribute('stroke', '#ffffff')
-    t.setAttribute('stroke-width', String(fs * 0.22))
-    t.setAttribute('stroke-linejoin', 'round')
-    t.setAttribute('paint-order', 'stroke')
+    styleRoomText(t, fs)
     t.textContent = name
   }
 
