@@ -831,7 +831,106 @@ const SurveyCanvas = forwardRef(function SurveyCanvas({
       }
       return
     }
-    if (drawEl) { setDrawStart(null); setDrawEl(null); onMarkupChange(getSVGMarkup()) }
+    if (drawEl) {
+      if (mode === 'room' && drawEl.tagName && drawEl.tagName.toLowerCase() === 'rect') {
+        const w = parseFloat(drawEl.getAttribute('width')) || 0
+        const h = parseFloat(drawEl.getAttribute('height')) || 0
+        setDrawStart(null); setDrawEl(null)
+        if (Math.max(w, h) < 8 / zoomRef.current) {
+          // A tap rather than a drag: discard the empty stub and instead
+          // name (or rename) whichever existing room was tapped.
+          drawEl.remove()
+          const { x, y } = toCanvas(e.clientX, e.clientY)
+          const room = findRoomAt(x, y)
+          if (room) promptRoomName(room)
+        } else {
+          // A freshly drawn room: ask what to call it.
+          promptRoomName(drawEl)
+        }
+        onMarkupChange(getSVGMarkup())
+        return
+      }
+      setDrawStart(null); setDrawEl(null); onMarkupChange(getSVGMarkup())
+    }
+  }
+
+  // ---- Room names ------------------------------------------------------
+  // Rooms are drawn rectangles in the SVG markup. A room with no printed
+  // number can be given a name ("Dining", "Closet A", ...) which is drawn
+  // centered inside it. Room + name live together in a <g data-room> so the
+  // name can be changed later; older bare rectangles are wrapped on first
+  // naming. Everything is plain SVG in the saved markup, so names also
+  // appear in exports and shared views with no extra plumbing.
+  const SVG_NS = 'http://www.w3.org/2000/svg'
+
+  // Smallest drawn room rectangle containing the canvas point, or null.
+  function findRoomAt(x, y) {
+    const svg = drawSvgRef.current
+    if (!svg) return null
+    let best = null, bestArea = Infinity
+    svg.querySelectorAll('rect').forEach(r => {
+      const rx = parseFloat(r.getAttribute('x')), ry = parseFloat(r.getAttribute('y'))
+      const rw = parseFloat(r.getAttribute('width')), rh = parseFloat(r.getAttribute('height'))
+      if (!(rw > 0 && rh > 0)) return
+      if (x >= rx && x <= rx + rw && y >= ry && y <= ry + rh && rw * rh < bestArea) { best = r; bestArea = rw * rh }
+    })
+    return best
+  }
+
+  function getRoomNameEl(rect) {
+    const g = rect.parentNode
+    return g && g.getAttribute && g.getAttribute('data-room') ? g.querySelector('text') : null
+  }
+
+  // Sets (or, when name is empty, removes) the name shown inside a room.
+  function setRoomName(rect, name) {
+    let g = rect.parentNode
+    if (!(g && g.getAttribute && g.getAttribute('data-room'))) {
+      if (!name) return
+      g = document.createElementNS(SVG_NS, 'g')
+      g.setAttribute('data-room', '1')
+      rect.parentNode.insertBefore(g, rect)
+      g.appendChild(rect)
+    }
+    let t = g.querySelector('text')
+    if (!name) { if (t) t.remove(); return }
+    const rx = parseFloat(rect.getAttribute('x')), ry = parseFloat(rect.getAttribute('y'))
+    const rw = parseFloat(rect.getAttribute('width')), rh = parseFloat(rect.getAttribute('height'))
+    // Same on-screen size as the Label tool, but shrunk so a long name
+    // still fits inside a small room.
+    const base = 13 / zoomRef.current
+    const fs = Math.max(Math.min(base, rw / (Math.max(name.length, 1) * 0.62), rh * 0.6), 6 / zoomRef.current)
+    if (!t) {
+      t = document.createElementNS(SVG_NS, 'text')
+      g.appendChild(t)
+    }
+    t.setAttribute('x', String(rx + rw / 2))
+    t.setAttribute('y', String(ry + rh / 2))
+    t.setAttribute('dy', '0.35em')
+    t.setAttribute('text-anchor', 'middle')
+    t.setAttribute('font-family', 'system-ui')
+    t.setAttribute('font-weight', '600')
+    t.setAttribute('font-size', String(fs))
+    t.setAttribute('fill', '#185FA5')
+    // White outline keeps the name readable over the floor plan's own lines.
+    t.setAttribute('stroke', '#ffffff')
+    t.setAttribute('stroke-width', String(fs * 0.22))
+    t.setAttribute('stroke-linejoin', 'round')
+    t.setAttribute('paint-order', 'stroke')
+    t.textContent = name
+  }
+
+  function promptRoomName(rect) {
+    const existing = getRoomNameEl(rect)
+    const current = existing ? existing.textContent : ''
+    const input = prompt(
+      current
+        ? 'Rename room (leave blank to remove the name):'
+        : 'Room name or number (leave blank to skip):',
+      current
+    )
+    if (input === null) return // cancelled — leave the room exactly as it was
+    setRoomName(rect, input.trim())
   }
 
   // A cancelled pointer (iOS takes the touch for a system gesture, a palm
