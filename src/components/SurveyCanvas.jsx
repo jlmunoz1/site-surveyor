@@ -836,7 +836,7 @@ const SurveyCanvas = forwardRef(function SurveyCanvas({
         const w = parseFloat(drawEl.getAttribute('width')) || 0
         const h = parseFloat(drawEl.getAttribute('height')) || 0
         setDrawStart(null); setDrawEl(null)
-        if (Math.max(w, h) < 8 / zoomRef.current) {
+        if (Math.max(w, h) < 20 / zoomRef.current) {
           // A tap rather than a drag: discard the empty stub and instead
           // name (or rename) whichever existing room was tapped.
           drawEl.remove()
@@ -879,7 +879,9 @@ const SurveyCanvas = forwardRef(function SurveyCanvas({
     svg.querySelectorAll('rect').forEach(r => {
       const rx = parseFloat(r.getAttribute('x')), ry = parseFloat(r.getAttribute('y'))
       const rw = parseFloat(r.getAttribute('width')), rh = parseFloat(r.getAttribute('height'))
-      if (!(rw > 0 && rh > 0)) return
+      // Ignore specks: a slightly wobbly click used to leave behind a tiny
+      // invisible "room" that then swallowed every later tap on that spot.
+      if (Math.max(rw, rh) < 20 / zoomRef.current) return
       if (x >= rx && x <= rx + rw && y >= ry && y <= ry + rh && rw * rh < bestArea) { best = r; bestArea = rw * rh }
     })
     return best
@@ -960,7 +962,7 @@ const SurveyCanvas = forwardRef(function SurveyCanvas({
     // Same on-screen size as the Label tool, but shrunk so a long name
     // still fits inside a small room.
     const base = 13 / zoomRef.current
-    const fs = Math.max(Math.min(base, rw / (Math.max(name.length, 1) * 0.62), rh * 0.6), 6 / zoomRef.current)
+    const fs = Math.max(Math.min(base, rw / (Math.max(name.length, 1) * 0.62), rh * 0.6), 11 / zoomRef.current)
     if (!t) {
       t = document.createElementNS(SVG_NS, 'text')
       g.appendChild(t)
