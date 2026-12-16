@@ -13,12 +13,15 @@ import {
 } from '../lib/supabase'
 import { geocodeAddress, parseCoordinates, isShortMapsLink } from '../lib/geocode'
 import { DEVICE_DEFS } from '../lib/devices'
+import { sortSurveys, formatFloor } from '../lib/surveyOrder'
+import OrganizeSurveys from '../components/OrganizeSurveys'
 import { downloadBlob, safeFileName } from '../lib/exportPdf'
 
 export default function Dashboard() {
   const { user, isAdmin } = useAuth()
   const navigate = useNavigate()
   const [surveys, setSurveys] = useState([])
+  const [organizeProjectId, setOrganizeProjectId] = useState(null) // project whose surveys are being renamed/ordered
   const [projects, setProjects] = useState([])
   const [enterprises, setEnterprises] = useState([])
   const [expandedEnterprises, setExpandedEnterprises] = useState({}) // default-collapsed; only tracks explicit expansions
@@ -525,10 +528,10 @@ export default function Dashboard() {
   const visibleProjects = tab === 'mine'
     ? projects.filter(p => p.user_id === user.id)
     : projects.filter(p => p.user_id !== user.id)
-  const visibleUnassigned = (tab === 'mine'
+  const visibleUnassigned = sortSurveys((tab === 'mine'
     ? surveys.filter(s => s.user_id === user.id)
     : surveys.filter(s => s.user_id !== user.id)
-  ).filter(s => !s.project_id)
+  ).filter(s => !s.project_id))
   // Only count selections that are still on screen (a survey ticked on one
   // tab shouldn't be moved by a click made on the other).
   const selectedLooseList = visibleUnassigned.filter(s => selectedLoose[s.id])
@@ -636,7 +639,8 @@ export default function Dashboard() {
             {/* Projects with their surveys, grouped by Enterprise */}
             {(() => {
               function renderProject(project) {
-              const projectSurveys = surveys.filter(s => s.project_id === project.id)
+              // Ordered by building, then floor number (see lib/surveyOrder.js).
+              const projectSurveys = sortSurveys(surveys.filter(s => s.project_id === project.id))
               const isOpen = expanded[project.id]
               const isMine = project.user_id === user.id
 
@@ -769,6 +773,13 @@ export default function Dashboard() {
                     </button>
                     <button onClick={e => { e.stopPropagation(); setNewSurveyProject(project.id); setShowNewSurvey(true) }}
                       style={{ ...ghostBtn, fontSize: 11, padding: '4px 8px' }}>+ Survey</button>
+                    {(isMine || isAdmin) && projectSurveys.length > 0 && (
+                      <button onClick={e => { e.stopPropagation(); setOrganizeProjectId(project.id) }}
+                        title="Rename floors and set each one's building and floor number — without opening the plans"
+                        style={{ ...ghostBtn, fontSize: 11, padding: '4px 8px' }}>
+                        <i className="ti ti-list-numbers" style={{ marginRight: 3 }} /> Organize
+                      </button>
+                    )}
                     {(isMine || isAdmin) && (
                       <button onClick={e => { e.stopPropagation(); openShareModal(project) }}
                         style={{ ...ghostBtn, fontSize: 11, padding: '4px 8px' }}>
@@ -982,6 +993,26 @@ export default function Dashboard() {
               </div>
             )}
 
+            {organizeProjectId && (() => {
+              const orgProject = projects.find(p => p.id === organizeProjectId)
+              if (!orgProject) return null
+              return (
+                <OrganizeSurveys
+                  key={organizeProjectId}
+                  project={orgProject}
+                  surveys={surveys.filter(s => s.project_id === organizeProjectId)}
+                  canEdit={s => s.user_id === user.id || isAdmin}
+                  ownerLabel={ownerLabel}
+                  onClose={() => setOrganizeProjectId(null)}
+                  onSaved={rows => {
+                    const byId = {}
+                    rows.forEach(r => { byId[r.id] = r })
+                    setSurveys(ss => ss.map(sv => byId[sv.id] ? { ...sv, name: byId[sv.id].name, building: byId[sv.id].building, floor: byId[sv.id].floor } : sv))
+                  }}
+                />
+              )
+            })()}
+
             {showMoveModal && (() => {
               const projectsInEnt = projects.filter(p => p.enterprise_id === moveEnterpriseId)
               const canSubmit = !moving && selectedLooseList.length > 0 && moveEnterpriseId && moveProjectChoice
@@ -1163,6 +1194,11 @@ function SurveyRow({ survey, onOpen, onDelete, ownerLabel, selected, onToggleSel
       <div style={{ flex: 1 }}>
         <p style={{ margin: 0, fontSize: 13, fontWeight: 500, color: '#1a1a18' }}>
           {survey.name}
+          {(survey.building || survey.floor) && (
+            <span style={{ marginLeft: 8, fontSize: 10, color: '#534AB7', background: '#EEEDFE', padding: '2px 7px', borderRadius: 5, fontWeight: 400 }}>
+              {[survey.building, formatFloor(survey.floor)].filter(Boolean).join(' · ')}
+            </span>
+          )}
           {ownerLabel && (
             <span style={{ marginLeft: 8, fontSize: 10, color: '#888', background: '#eeede7', padding: '2px 7px', borderRadius: 5, fontWeight: 400 }}>
               {ownerLabel}

@@ -122,6 +122,25 @@ export async function saveSurvey(id, updates, { expectedUpdatedAt = null, update
   return { data, error: null, conflict: false }
 }
 
+// Updates just a survey's name, building and floor — used by the
+// Dashboard's "Organize" screen so floors can be renamed and ordered
+// without opening the plan. Deliberately does NOT touch updated_at: that
+// column drives the editor's "someone else changed this" check, and a
+// rename from the Dashboard shouldn't trip that banner for anyone who
+// has the plan open.
+export async function updateSurveyDetails(id, { name, building, floor }) {
+  const { data, error } = await supabase
+    .from('surveys')
+    .update({ name, building, floor })
+    .eq('id', id)
+    .select('id')
+  if (error) return { error }
+  if (!data || data.length === 0) {
+    return { error: new Error("Not saved — you may not have permission to edit this survey.") }
+  }
+  return { error: null }
+}
+
 export async function deleteSurvey(id) {
   const { error } = await supabase.from('surveys').delete().eq('id', id)
   return { error }

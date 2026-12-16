@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react'
 import { useParams, useNavigate, useLocation } from 'react-router-dom'
 import { getEnterprise, getProject, getProjects, getSurveys } from '../lib/supabase'
+import { compareSurveys } from '../lib/surveyOrder'
 import SurveyCanvas from '../components/SurveyCanvas'
 import { buildSurveyPdfBlob, downloadBlob, safeFileName, ensureJSZipLoaded } from '../lib/exportPdf'
 
@@ -51,6 +52,7 @@ export default function BulkExport() {
       const relevant = (allSurveys || [])
         .filter(s => s.project_id === id)
         .map(s => ({ survey: s, projectName: project.name }))
+        .sort((x, y) => compareSurveys(x.survey, y.survey))
       setItems(relevant)
       setLoading(false)
       return
@@ -69,6 +71,7 @@ export default function BulkExport() {
     const relevant = (allSurveys || [])
       .filter(s => projectIds.has(s.project_id))
       .map(s => ({ survey: s, projectName: projectNameById[s.project_id] || 'Project' }))
+      .sort((x, y) => x.projectName.localeCompare(y.projectName, undefined, { numeric: true, sensitivity: 'base' }) || compareSurveys(x.survey, y.survey))
     setItems(relevant)
     setLoading(false)
   }
