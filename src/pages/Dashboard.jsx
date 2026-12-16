@@ -7,13 +7,13 @@ import {
   getSurveys, createSurvey, deleteSurvey, signOut,
   getProjects, createProject, deleteProject, getProfiles, renameProject, updateProjectAddress,
   syncProjectToPortMapper, setProjectPortMapperSiteId,
-  uploadFloorPlan, saveSurvey,
+  uploadFloorPlan, saveSurvey, updateSurveyDetails,
   getProjectMembers, inviteToProject, removeProjectMember, sendProjectInviteEmail,
   getEnterprises, createEnterprise, renameEnterprise, deleteEnterprise, setProjectEnterprise, moveSurveysToProject,
 } from '../lib/supabase'
 import { geocodeAddress, parseCoordinates, isShortMapsLink } from '../lib/geocode'
 import { DEVICE_DEFS } from '../lib/devices'
-import { sortSurveys, formatFloor } from '../lib/surveyOrder'
+import { sortSurveys, formatFloor, parseNameParts } from '../lib/surveyOrder'
 import OrganizeSurveys from '../components/OrganizeSurveys'
 import { downloadBlob, safeFileName } from '../lib/exportPdf'
 
@@ -114,6 +114,11 @@ export default function Dashboard() {
     ;(projData || []).forEach(p => { exp[p.id] = true })
     setExpanded(exp)
     setLoading(false)
+  }
+
+  // A single survey was renamed / given a building or floor from its row.
+  function handleSurveyUpdated(row) {
+    setSurveys(ss => ss.map(sv => sv.id === row.id ? { ...sv, name: row.name, building: row.building, floor: row.floor } : sv))
   }
 
   function ownerLabel(userId) {
@@ -874,6 +879,7 @@ export default function Dashboard() {
                       ) : (
                         projectSurveys.map(s => (
                           <SurveyRow key={s.id} survey={s} ownerLabel={ownerLabel(s.user_id)}
+                            canEdit={s.user_id === user.id || isAdmin} onUpdated={handleSurveyUpdated}
                             onOpen={() => navigate(`/survey/${s.id}`)}
                             onDelete={s.user_id === user.id ? () => handleDeleteSurvey(s.id, s.name) : null} />
                         ))
@@ -986,6 +992,7 @@ export default function Dashboard() {
                 </div>
                 {visibleUnassigned.map(s => (
                   <SurveyRow key={s.id} survey={s} ownerLabel={ownerLabel(s.user_id)}
+                    canEdit={s.user_id === user.id || isAdmin} onUpdated={handleSurveyUpdated}
                     selected={!!selectedLoose[s.id]} onToggleSelect={() => toggleLoose(s.id)}
                     onOpen={() => navigate(`/survey/${s.id}`)}
                     onDelete={s.user_id === user.id ? () => handleDeleteSurvey(s.id, s.name) : null} />
@@ -1158,8 +1165,39 @@ export default function Dashboard() {
   )
 }
 
-function SurveyRow({ survey, onOpen, onDelete, ownerLabel, selected, onToggleSelect }) {
+function SurveyRow({ survey, onOpen, onDelete, ownerLabel, selected, onToggleSelect, canEdit, onUpdated }) {
   const [downloadingPlan, setDownloadingPlan] = useState(false)
+
+  // Rename this one survey / set its building and floor without opening the plan.
+  const [editing, setEditing] = useState(false)
+  const [draft, setDraft] = useState({ name: '', building: '', floor: '' })
+  const [saving, setSaving] = useState(false)
+  const [editError, setEditError] = useState('')
+  const guess = parseNameParts(survey.name)
+
+  function startEdit() {
+    setDraft({ name: survey.name || '', building: survey.building || '', floor: survey.floor || '' })
+    setEditError('')
+    setEditing(true)
+  }
+
+  async function saveEdit() {
+    const payload = { name: draft.name.trim() || survey.name, building: draft.building.trim(), floor: draft.floor.trim() }
+    setSaving(true); setEditError('')
+    const { error } = await updateSurveyDetails(survey.id, payload)
+    setSaving(false)
+    if (error) {
+      const msg = error.message || String(error)
+      setEditError(/column|schema cache/i.test(msg) && /(building|floor)/i.test(msg)
+        ? 'The database is missing the Building / Floor columns — run supabase-survey-building-floor-migration.sql in the Supabase SQL Editor first.'
+        : msg)
+      return
+    }
+    onUpdated && onUpdated({ id: survey.id, ...payload })
+    setEditing(false)
+  }
+
+  const editInput = { fontSize: 12.5, padding: '6px 8px', border: '0.5px solid #ccc', borderRadius: 6, background: '#fff', color: '#1a1a18', outline: 'none', boxSizing: 'border-box' }
 
   // Downloads the original uploaded floor plan file (image or PDF) as
   // it is — not an export of the annotated survey. A plain <a
@@ -1191,6 +1229,20 @@ function SurveyRow({ survey, onOpen, onDelete, ownerLabel, selected, onToggleSel
           style={{ marginRight: 10, marginLeft: -24, cursor: 'pointer' }} />
       )}
       <i className="ti ti-map" style={{ fontSize: 14, color: '#888', marginRight: 10 }} />
+      {editing ? (
+        <div style={{ flex: 1 }}>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}
+            onKeyDown={e => { if (e.key === 'Enter') saveEdit(); if (e.key === 'Escape') setEditing(false) }}>
+            <input autoFocus style={{ ...editInput, width: 170 }} value={draft.building} placeholder={guess.building || 'Building'}
+              onChange={e => setDraft(d => ({ ...d, building: e.target.value }))} />
+            <input style={{ ...editInput, width: 90 }} value={draft.floor} placeholder={guess.floor || 'Floor (2, B1…)'}
+              onChange={e => setDraft(d => ({ ...d, floor: e.target.value }))} />
+            <input style={{ ...editInput, flex: 1, minWidth: 200 }} value={draft.name} placeholder="Survey name"
+              onChange={e => setDraft(d => ({ ...d, name: e.target.value }))} />
+          </div>
+          {editError && <p style={{ margin: '4px 0 0', fontSize: 11, color: '#A32D2D' }}>{editError}</p>}
+        </div>
+      ) : (
       <div style={{ flex: 1 }}>
         <p style={{ margin: 0, fontSize: 13, fontWeight: 500, color: '#1a1a18' }}>
           {survey.name}
@@ -1216,9 +1268,20 @@ function SurveyRow({ survey, onOpen, onDelete, ownerLabel, selected, onToggleSel
           )}
         </p>
       </div>
+      )}
       <div style={{ display: 'flex', gap: 6 }}>
-        <button onClick={onOpen} style={primaryBtn}>Open</button>
-        {onDelete && <button onClick={onDelete} style={{ ...ghostBtn, color: '#A32D2D', borderColor: '#F09595' }}>Delete</button>}
+        {editing ? (
+          <>
+            <button onClick={saveEdit} disabled={saving} style={{ ...primaryBtn, opacity: saving ? 0.6 : 1 }}>{saving ? 'Saving…' : 'Save'}</button>
+            <button onClick={() => setEditing(false)} disabled={saving} style={ghostBtn}>Cancel</button>
+          </>
+        ) : (
+          <>
+            {canEdit && <button onClick={startEdit} title="Rename this map and set its building and floor" style={ghostBtn}><i className="ti ti-pencil" style={{ marginRight: 4 }} />Edit</button>}
+            <button onClick={onOpen} style={primaryBtn}>Open</button>
+            {onDelete && <button onClick={onDelete} style={{ ...ghostBtn, color: '#A32D2D', borderColor: '#F09595' }}>Delete</button>}
+          </>
+        )}
       </div>
     </div>
   )
