@@ -10,6 +10,7 @@ import { detectDevicesFromPdf } from '../lib/deviceDetection'
 import { detectMarkersByColor } from '../lib/colorDetect'
 import { buildSurveyPdfBlob, downloadBlob, safeFileName } from '../lib/exportPdf'
 import { fitGeoTransform } from '../lib/geo'
+import QuickPlanBuilder from '../components/QuickPlanBuilder'
 
 // Sage Port Mapper's stable production URL.
 const NETWORK_MAPPER_URL = 'https://sage-port-mapper.vercel.app'
@@ -74,6 +75,7 @@ export default function SurveyEditor() {
   const [floorPlanUrl, setFloorPlanUrl] = useState('')
   const [floorPlanPage, setFloorPlanPage] = useState(1)
   const [floorPlanRotation, setFloorPlanRotation] = useState(0)
+  const [showQuickPlan, setShowQuickPlan] = useState(false)
   const [floorPlanCrop, setFloorPlanCrop] = useState(null) // saved crop window {x,y,w,h} in plan pixel space, or null
   const [cropping, setCropping] = useState(false)           // crop-edit mode (drag a box)
   const [pendingCrop, setPendingCrop] = useState(null)      // the box being drawn, not yet applied
@@ -558,6 +560,40 @@ export default function SurveyEditor() {
       })
     }
   }
+  // Key panel "find": each click on a device type selects the next device
+  // of that type and pans the map to it, so a device that is off-screen,
+  // off the plan, or hidden behind another can be found. A device with no
+  // usable position is brought to the middle of the screen instead.
+  const locateIndex = useRef({})
+  function bringDeviceToView(devId) {
+    const c = canvasRef.current?.getViewCenter?.()
+    if (!c) return
+    updateDevices(devices.map(d => d.id === devId ? { ...d, x: c.x - 12, y: c.y - 12 } : d))
+    setSelectedId(devId); setSelectedCableId(null)
+  }
+  function locateDeviceType(dtype, label) {
+    const list = devices.filter(d => d.dtype === dtype)
+    const cv = canvasRef.current
+    if (!list.length || !cv) return
+    const i = ((locateIndex.current[dtype] ?? -1) + 1) % list.length
+    locateIndex.current[dtype] = i
+    const d = list[i]
+    let note = ''
+    if (!Number.isFinite(d.x) || !Number.isFinite(d.y)) {
+      bringDeviceToView(d.id)
+      note = ' - it had no position, so it was moved to the middle of the screen'
+    } else {
+      setSelectedId(d.id); setSelectedCableId(null)
+      cv.centerOn(d.x + 12, d.y + 12)
+      const r = cv.getPlanRect?.()
+      if (r && (d.x < r.left - 10 || d.y < r.top - 10 || d.x > r.left + r.width + 10 || d.y > r.top + r.height + 10)) {
+        note = ' - this one is outside the floor plan (use "Move to center of screen" on the right)'
+      }
+    }
+    setSaveMsg(`${label} ${i + 1} of ${list.length}${note}`)
+    setTimeout(() => setSaveMsg(''), 6000)
+  }
+
   function handleDeviceSelect(devId) { setSelectedId(devId); setSelectedCableId(null); setShowNetworkMapper(false) }
   function handleCableAdd(data) {
     const c = { ...data, id: uuidv4() }
@@ -774,6 +810,25 @@ export default function SurveyEditor() {
     if (isPDF && window.confirm('Scan this PDF for existing device markers using AI (also reads each marker\'s label) and add them as editable devices you can review?')) {
       handleDetectDevices(url, 1)
     }
+  }
+
+  // Quick Plan: a floor plan drawn from a walk-through (no existing plan or
+  // evacuation map). The generated PNG goes through the same upload and
+  // save path as any plan, and the editor's scale is set to match how it
+  // was drawn so measurements come out in real feet. Returns an error
+  // message string on failure (the builder shows it), or nothing on success.
+  async function handleQuickPlanCreate(file, drawnPxPerFt) {
+    setSaving(true)
+    const { url, error: upErr } = await uploadFloorPlan(id, file)
+    if (upErr) { setSaving(false); return 'Upload failed: ' + upErr.message }
+    const { error: saveErr } = await saveOneOff({
+      floor_plan_url: url, floor_plan_page: 1, floor_plan_rotation: 0, px_per_ft: drawnPxPerFt,
+      ...(floorPlanCrop ? { floor_plan_crop: null } : {}),
+    })
+    if (saveErr) { setSaving(false); return 'Could not save the plan: ' + (saveErr.message || saveErr) }
+    setFloorPlanUrl(url); setFloorPlanPage(1); setFloorPlanRotation(0); setFloorPlanCrop(null)
+    setPxPerFt(drawnPxPerFt); setScaleInput(String(drawnPxPerFt))
+    setSaving(false); setSaveMsg('Quick Plan created'); setTimeout(() => setSaveMsg(''), 2500)
   }
 
   // Saves a one-off setting (crop, rotation, plan removal) straight away,
@@ -996,6 +1051,10 @@ export default function SurveyEditor() {
           <>
             <button style={tbBtn} onClick={() => fileInputRef.current.click()}>
               <i className="ti ti-upload" /> {floorPlanUrl ? 'Replace Plan' : 'Floor Plan'}
+            </button>
+            <button style={{ ...tbBtn, color: '#534AB7', borderColor: '#AFA9EC' }} onClick={() => setShowQuickPlan(true)}
+              title="No floor plan? Build one by walking the hall and tapping each door">
+              <i className="ti ti-walk" /> Quick Plan
             </button>
             {floorPlanUrl && (
               <>
@@ -1389,6 +1448,13 @@ export default function SurveyEditor() {
 
         <div style={{ width: 172, flexShrink: 0, background: '#f8f8f6', borderLeft: '0.5px solid #e0dfd8', padding: 12, overflowY: 'auto' }}>
           <div style={{ fontSize: 13, fontWeight: 500, marginBottom: 10, color: '#1a1a18' }}>Properties</div>
+
+          {selectedDevice && !isShared && (
+            <button onClick={() => bringDeviceToView(selectedDevice.id)} style={{ ...ghostBtnSmall, width: '100%', marginBottom: 10, fontSize: 11 }}
+              title="Moves the selected device to the middle of what you are looking at — for a device that is lost off the plan">
+              <i className="ti ti-focus-centered" style={{ marginRight: 4 }} />Move to center of screen
+            </button>
+          )}
 
           {!selectedDevice && !selectedCable && (
             <p style={{ fontSize: 12, color: '#888' }}>Select a device or cable.</p>
@@ -1807,6 +1873,14 @@ export default function SurveyEditor() {
         </Modal>
       )}
 
+      {showQuickPlan && (
+        <QuickPlanBuilder
+          hasPlan={!!floorPlanUrl}
+          onClose={() => setShowQuickPlan(false)}
+          onCreate={handleQuickPlanCreate}
+        />
+      )}
+
       {showScale && (
         <Modal onClose={() => setShowScale(false)}>
           <h3 style={modalTitle}>Set floor plan scale</h3>
@@ -1929,17 +2003,25 @@ export default function SurveyEditor() {
               <div style={{ padding: '16px 12px', fontSize: 12, color: '#aaa', textAlign: 'center' }}>No devices placed yet.</div>
             ) : deviceCountsByType.map(item => (
               <div key={item.dtype} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '7px 12px', borderBottom: '0.5px solid #f0efea' }}>
-                <div style={{ width: 24, height: 24, borderRadius: 6, background: item.color + '18', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+                <div onClick={() => locateDeviceType(item.dtype, item.label)} title="Find on the map"
+                  style={{ width: 24, height: 24, borderRadius: 6, background: item.color + '18', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, cursor: 'pointer' }}>
                   <DeviceIcon dtype={item.dtype} color={item.color} size={16} />
                 </div>
-                <span style={{ fontSize: 12.5, color: '#333', flex: 1 }}>{item.label}</span>
+                <span onClick={() => locateDeviceType(item.dtype, item.label)} title="Find on the map" style={{ fontSize: 12.5, color: '#333', flex: 1, cursor: 'pointer' }}>{item.label}</span>
                 <span style={{ fontSize: 12.5, fontWeight: 600, color: '#1a1a18', marginRight: 2 }}>{item.count}</span>
+                <button onClick={() => locateDeviceType(item.dtype, item.label)} title={`Find a ${item.label} on the map — click again for the next one`}
+                  style={{ background: 'none', border: 'none', color: '#378ADD', cursor: 'pointer', padding: 2, flexShrink: 0 }}>
+                  <i className="ti ti-focus-2" style={{ fontSize: 15 }} />
+                </button>
                 <input type="color" value={item.color} disabled={isShared}
                   onChange={e => recolorDeviceType(item.dtype, e.target.value)}
                   title={`Change the color of all ${item.count} ${item.label} device${item.count === 1 ? '' : 's'} on this map`}
                   style={{ width: 20, height: 20, padding: 0, border: '0.5px solid #ccc', borderRadius: 4, cursor: isShared ? 'default' : 'pointer', flexShrink: 0 }} />
               </div>
             ))}
+          </div>
+          <div style={{ padding: '6px 12px', borderTop: '0.5px solid #f0efea', fontSize: 10.5, color: '#999' }}>
+            Click a row to find it on the map. Click again for the next one.
           </div>
           <div style={{ padding: '7px 12px', borderTop: '0.5px solid #f0efea', fontSize: 11, color: '#888', display: 'flex', justifyContent: 'space-between' }}>
             <span>Total</span>

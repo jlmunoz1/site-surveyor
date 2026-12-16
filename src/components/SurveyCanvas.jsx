@@ -118,6 +118,33 @@ const SurveyCanvas = forwardRef(function SurveyCanvas({
   // lot of empty space around a centered floor plan of a different
   // aspect ratio than the browser window.
   useImperativeHandle(ref, () => ({
+    // Pans so the given canvas point sits in the middle of the screen
+    // (zoom unchanged). Used to find a device that is off-screen.
+    centerOn(x, y) {
+      const wrap = wrapRef.current
+      if (!wrap || !Number.isFinite(x) || !Number.isFinite(y)) return
+      const r = wrap.getBoundingClientRect()
+      const np = { x: r.width / 2 - x * zoomRef.current, y: r.height / 2 - y * zoomRef.current }
+      panRef.current = np
+      setPan(np)
+    },
+    // Canvas-space point currently in the middle of the screen.
+    getViewCenter() {
+      const wrap = wrapRef.current
+      if (!wrap) return null
+      const r = wrap.getBoundingClientRect()
+      return { x: (r.width / 2 - panRef.current.x) / zoomRef.current, y: (r.height / 2 - panRef.current.y) / zoomRef.current }
+    },
+    // The floor plan's rectangle in canvas space, so callers can tell
+    // whether a device was dropped outside it.
+    getPlanRect() {
+      const canvas = fpCanvasRef.current
+      if (!canvas) return null
+      const w = parseFloat(canvas.style.width) || 0
+      const h = parseFloat(canvas.style.height) || 0
+      if (!w || !h) return null
+      return { left: fpOffsetRef.current.x, top: fpOffsetRef.current.y, width: w, height: h }
+    },
     getFloorPlanBounds() {
       const canvas = fpCanvasRef.current
       if (!canvas) return null
