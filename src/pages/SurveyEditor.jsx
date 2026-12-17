@@ -565,6 +565,28 @@ export default function SurveyEditor() {
   // off the plan, or hidden behind another can be found. A device with no
   // usable position is brought to the middle of the screen instead.
   const locateIndex = useRef({})
+
+  // Key panel trash button: removes every device of one type in one go.
+  // Cables are left alone, exactly like deleting a single device. There is
+  // no general undo in the editor, so a bulk delete gets its own for 20 s.
+  const [undoDelete, setUndoDelete] = useState(null) // { removed, label } while Undo is on offer
+  const undoTimer = useRef(null)
+  function deleteAllOfType(dtype, label) {
+    const removed = devices.filter(d => d.dtype === dtype)
+    if (!removed.length) return
+    if (!window.confirm(`Delete all ${removed.length} ${label} device${removed.length === 1 ? '' : 's'} from this map?\n\nCables are not removed. You can undo right afterwards.`)) return
+    updateDevices(devices.filter(d => d.dtype !== dtype))
+    if (removed.some(d => d.id === selectedId)) setSelectedId(null)
+    clearTimeout(undoTimer.current)
+    setUndoDelete({ removed, label })
+    undoTimer.current = setTimeout(() => setUndoDelete(null), 20000)
+  }
+  function undoDeleteAll() {
+    if (!undoDelete) return
+    clearTimeout(undoTimer.current)
+    updateDevices([...devices, ...undoDelete.removed])
+    setUndoDelete(null)
+  }
   function bringDeviceToView(devId) {
     const c = canvasRef.current?.getViewCenter?.()
     if (!c) return
@@ -1984,9 +2006,17 @@ export default function SurveyEditor() {
         </div>
       )}
 
+      {undoDelete && (
+        <div style={{ position: 'fixed', left: '50%', bottom: 24, transform: 'translateX(-50%)', zIndex: 60, background: '#2c2c2a', color: '#fff', borderRadius: 10, padding: '10px 14px', display: 'flex', alignItems: 'center', gap: 14, boxShadow: '0 4px 18px rgba(0,0,0,0.3)', fontSize: 13 }}>
+          <span>Deleted {undoDelete.removed.length} {undoDelete.label} device{undoDelete.removed.length === 1 ? '' : 's'}.</span>
+          <button onClick={undoDeleteAll} style={{ background: '#378ADD', color: '#fff', border: 'none', borderRadius: 7, padding: '6px 14px', fontSize: 13, fontWeight: 600, cursor: 'pointer' }}>Undo</button>
+          <button onClick={() => { clearTimeout(undoTimer.current); setUndoDelete(null) }} aria-label="Dismiss" style={{ background: 'none', border: 'none', color: '#aaa', cursor: 'pointer', fontSize: 16 }}>✕</button>
+        </div>
+      )}
+
       {showKey && (
         <div style={{
-          position: 'fixed', left: 190, bottom: 16, width: 230, maxHeight: 380,
+          position: 'fixed', left: 190, bottom: 16, width: 262, maxHeight: 380,
           background: '#fff', border: '0.5px solid #e0dfd8', borderRadius: 10,
           boxShadow: '0 4px 18px rgba(0,0,0,0.18)', display: 'flex', flexDirection: 'column',
           zIndex: 40, overflow: 'hidden',
@@ -2013,6 +2043,12 @@ export default function SurveyEditor() {
                   style={{ background: 'none', border: 'none', color: '#378ADD', cursor: 'pointer', padding: 2, flexShrink: 0 }}>
                   <i className="ti ti-focus-2" style={{ fontSize: 15 }} />
                 </button>
+                {!isShared && (
+                  <button onClick={() => deleteAllOfType(item.dtype, item.label)} title={`Delete all ${item.count} ${item.label} device${item.count === 1 ? '' : 's'} from this map`}
+                    style={{ background: 'none', border: 'none', color: '#C75050', cursor: 'pointer', padding: 2, flexShrink: 0 }}>
+                    <i className="ti ti-trash" style={{ fontSize: 15 }} />
+                  </button>
+                )}
                 <input type="color" value={item.color} disabled={isShared}
                   onChange={e => recolorDeviceType(item.dtype, e.target.value)}
                   title={`Change the color of all ${item.count} ${item.label} device${item.count === 1 ? '' : 's'} on this map`}
@@ -2021,7 +2057,7 @@ export default function SurveyEditor() {
             ))}
           </div>
           <div style={{ padding: '6px 12px', borderTop: '0.5px solid #f0efea', fontSize: 10.5, color: '#999' }}>
-            Click a row to find it on the map. Click again for the next one.
+            Click a row to find it on the map. The trash icon deletes every one of that type.
           </div>
           <div style={{ padding: '7px 12px', borderTop: '0.5px solid #f0efea', fontSize: 11, color: '#888', display: 'flex', justifyContent: 'space-between' }}>
             <span>Total</span>
